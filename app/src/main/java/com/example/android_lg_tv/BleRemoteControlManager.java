@@ -38,6 +38,14 @@ public class BleRemoteControlManager {
         this.volumeWorker = worker;
     }
 
+    private void notifyVolumeTransportFailure(String reason) {
+        if (volumeWorker != null) {
+            volumeWorker.notifyTransportFailed(reason);
+        } else {
+            Log.e(TAG, " [ТРАНСПОРТ] volumeWorker == null; failure: " + reason);
+        }
+    }
+
     // Изолированный фоновый таймер метронома конвейера
     private final Handler mBackgroundQueueHandler = new Handler(Looper.getMainLooper());
     private Runnable mBackgroundQueueRunnable;
@@ -196,8 +204,8 @@ public class BleRemoteControlManager {
         }
     }
 
-    public synchronized void sendVolumePacketDirectlyFromWorker(byte[] payload, boolean isStartPacket) {
-        if (payload == null || payload.length != 3) return;
+    public synchronized boolean sendVolumePacketDirectlyFromWorker(byte[] payload, boolean isStartPacket) {
+        if (payload == null || payload.length != 3) return false;
         this.currentTransactionType = 2; // Фиксируем транзакцию ГРОМКОСТИ
         this.pendingVolumePayload = payload;
         Boolean markerStop;
@@ -208,7 +216,8 @@ public class BleRemoteControlManager {
         BluetoothGatt gatt = BleReadOnlyStorage.getCurrentGatt();
         if (gatt == null) {
             Log.e(TAG, " [ВОРКЕР ТРАНСПОРТ] Ссылка на сокет GATT == null. Запись отменена.");
-            return;
+            notifyVolumeTransportFailure("GATT null before packet write");
+            return false;
         }
 
         MainActivity.isBleBusy = true; // блокируем UI на время физического залпа в эфир
@@ -229,28 +238,36 @@ public class BleRemoteControlManager {
                         MainActivity.isM100_Flag = true;
                     }
                     notifyUiComplete();
+                    return true;
 
                 } else {
                     Log.d(TAG, " [ВОРКЕР ТРАНСПОРТ] Ошибка записи BLE Громкость: " + success);
                     MainActivity.isBleBusy = false;
+                    notifyVolumeTransportFailure("writeCharacteristic returned false");
                     notifyUiError();
+                    return false;
                 }
 
             } else {
                 Log.e(TAG, " [ВОРКЕР ТРАНСПОРТ] Характеристика не найдена в памяти хранилища.");
                 MainActivity.isBleBusy = false; // Освобождаем UI при ошибке дескриптора
+                notifyVolumeTransportFailure("volume characteristic missing");
                 notifyUiError();
+                return false;
             }
         } else {
             Log.e(TAG, " [ВОРКЕР ТРАНСПОРТ] Сокет не подключен. Запись заблокирована.");
             MainActivity.isBleBusy = false; // Освобождаем UI при обрыве связи
+            notifyVolumeTransportFailure("GATT not connected");
             notifyUiError();
         }
+        return false;
     }
 
    public void initiateConnection(BluetoothGatt gatt) {
         if (isGattConnected) {
             Log.w(TAG, " [initiateConnection] isGattConnected = true");
+            if (currentTransactionType == 2 && volumeWorker != null) volumeWorker.notifyTransportIsReady();
             return;
         }
 
@@ -321,6 +338,7 @@ public class BleRemoteControlManager {
                 }
                 disconnectEnable = false;
                 isBleBusy = false;
+                if (currentTransactionType == 2) notifyVolumeTransportFailure("GATT callback status=" + status);
                 return;
             }
 
@@ -378,6 +396,7 @@ public class BleRemoteControlManager {
                 VolumeLock = 0;  // Natan
                 Log.d(TAG, "DISCONNECTED.");
                 notifyUionDisconnect();
+                if (currentTransactionType == 2) notifyVolumeTransportFailure("disconnected before transport ready");
 
                 if(runAdvertisingDiagnosticFlag) {
                     runAdvertisingDiagnosticFlag = false;
@@ -600,6 +619,10 @@ public class BleRemoteControlManager {
         currentTransactionType = type;
     }
 
+    public void prepareVolumeTransaction() {
+        setcurrentTransactionType(2); // VOLUME
+    }
+
     public void DisconnectAndClose() {
         try {
             // 1. Принудительно гасим логический статус соединения
@@ -642,7 +665,7 @@ public class BleRemoteControlManager {
             { // Если отправка сервисной команды нормально, то отправка отложенной команды
                 if (currentTransactionType == 2) {  // Нажата кнопка громкости
                     mainHandler.postDelayed(() -> {
-                        if (gatt != null) {
+                        if (gatt != null && isGattConnected && BleReadOnlyStorage.getCurrentGatt() == gatt) {
                             Log.d(TAG, "[Освободить VolumeWorker] Ожидание 850мс завершено.");
                             isGattConnected = true;
                             disconnectEnable = false;
@@ -655,6 +678,8 @@ public class BleRemoteControlManager {
                             } else {
                                 Log.e(TAG, " [GATT-СТАРТ] КРИТ: volumeWorker == null");
                             }
+                        } else if (currentTransactionType == 2) {
+                            notifyVolumeTransportFailure("stale WAKE callback/session");
                         }
                     }, 850);  // Нужно дать время для отправки сервисной команды
                 }
@@ -674,10 +699,12 @@ public class BleRemoteControlManager {
             } else { // Ошибка отправки сервисной команды 02
                 Log.e(TAG, "[send_WakeUpCommand] Ошибка отправки сервисной команды 02.");
                 isBleBusy = false;
+                if (currentTransactionType == 2) notifyVolumeTransportFailure("wake write returned false");
             }
             return status;
         } else {
             Log.e(TAG, "[send_WakeUpCommand] characteristic == null");
+            if (currentTransactionType == 2) notifyVolumeTransportFailure("wake characteristic missing");
             return false;
         }
     } // End off send_WakeUpCommand

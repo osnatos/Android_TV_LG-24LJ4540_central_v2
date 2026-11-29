@@ -17,6 +17,12 @@ public class PacketProcessingWorker extends Thread {
 
     private volatile boolean isRunning = true;
     private volatile boolean isTransportWarmedUp = false;
+    private static final int TRANSPORT_PENDING = 0;
+    private static final int TRANSPORT_READY = 1;
+    private static final int TRANSPORT_FAILED = 2;
+    private int transportState = TRANSPORT_READY;
+    private String transportFailureReason = "";
+    private boolean skipNextRelease = false;
 
     // --- ПАМЯТЬ КОНТЕКСТА ПЛАНИРОВЩИКА TRANSMISSION_TIME_SCHEDULER ---
     private long dynamicShift = 0;       // Текущее смещение времени для конвейера
@@ -44,8 +50,13 @@ public void run() {
                 continue;
             }
 
-            realConnectTime = -1; // Фиксируем статус холодного старта
             boolean isStartPacket = (rawEvent.type == ButtonEventQueue.TYPE_PRESS);
+            if (!isStartPacket && skipNextRelease) {
+                skipNextRelease = false;
+                Log.w(TAG, "Пропуск RELEASE после неудачного PRESS.");
+                continue;
+            }
+            realConnectTime = -1; // Фиксируем статус холодного старта
             Log.i(TAG, "isStartPacket = " + isStartPacket);
             Log.i(TAG, "isFirstPair = " + isFirstPair);
 
@@ -55,13 +66,13 @@ public void run() {
                     Log.w(TAG, " [ВОРКЕР ЯДРО] Обнаружен Холодный старт кнопки: " + rawEvent.cmdCode);
                     // Сохраняем isFirstPair=true до расчёта времени первого M=100.
 
-                    // Напрямую пинаем менеджер на запуск нативного Direct Connect с нуля
+                    beginTransportWait();
+                    manager.prepareVolumeTransaction();
                     manager.initiateConnection(BleReadOnlyStorage.getCurrentGatt());
-
-                    // ОЖИДАНИЕ: Спим чистым сном на transportLock до notifyAll() от менеджера
-                    synchronized (transportLock) {
-                        Log.d(TAG, " [ВОРКЕР ЯДРО] Поток уходит в чистый wait() до получения CONNECTED от ОС...");
-                        transportLock.wait();
+                    if (!waitForTransport()) {
+                        skipNextRelease = true;
+                        forceColdStart();
+                        continue;
                     }
                 }
 
@@ -79,12 +90,13 @@ public void run() {
 
             } else if (BoardSleepMode) {
                 if(isStartPacket) {
-                  manager.ResumeAfterTimeout(); // Запустить соединение
-                  // ОЖИДАНИЕ: Спим чистым сном на transportLock до notifyAll() от менеджера
-                  synchronized (transportLock) {
-                    Log.d(TAG, " [ВОРКЕР ЯДРО] BoardSleepMode уходит в чистый wait() " +
-                                                             "до завершения отправки сервисной 02");
-                    transportLock.wait();  // Будим после завершения отправки сервисной команды 02
+                  beginTransportWait();
+                  manager.prepareVolumeTransaction();
+                  manager.ResumeAfterTimeout();
+                  if (!waitForTransport()) {
+                      skipNextRelease = true;
+                      forceColdStart();
+                      continue;
                   }
                 }
 
@@ -125,7 +137,11 @@ public void run() {
             }
 
             // ПРЯМОЙ ВЫСТРЕЛ В ХАРАКТЕРИСТИКУ ХРАНИЛИЩА (Передаем строго 3 очищенных байта!)
-            manager.sendVolumePacketDirectlyFromWorker(task.packet, isStartPacket);
+            boolean sent = manager.sendVolumePacketDirectlyFromWorker(task.packet, isStartPacket);
+            if (!sent && isStartPacket) {
+                skipNextRelease = true;
+                forceColdStart();
+            }
 
         } catch (InterruptedException e) {
             Log.w(TAG, " [ВОРКЕР ЯДРО] Фоновый поток воркера принудительно прерван ОС Android.");
@@ -221,20 +237,50 @@ public void run() {
      * Метод легального пробуждения воркера из wait() по сигналу от менеджера BLE.
      * Замкнут строго на transportLock, что полностью ликвидирует Deadlock потоков.
      */
+    private void beginTransportWait() {
+        synchronized (transportLock) {
+            transportState = TRANSPORT_PENDING;
+            isTransportWarmedUp = false;
+            transportFailureReason = "";
+        }
+    }
+
+    private boolean waitForTransport() throws InterruptedException {
+        synchronized (transportLock) {
+            while (transportState == TRANSPORT_PENDING && isRunning) {
+                transportLock.wait();
+            }
+            if (transportState == TRANSPORT_READY && isRunning) {
+                isTransportWarmedUp = true;
+                return true;
+            }
+            Log.e(TAG, "Транспорт не готов: " + transportFailureReason);
+            return false;
+        }
+    }
+
     public void notifyTransportIsReady() {
         synchronized (transportLock) {
-            Log.d(TAG, "СИГНАЛ: Железная отмашка доставлена на инстанс воркера!");
+            if (transportState != TRANSPORT_PENDING) return;
+            Log.d(TAG, "СИГНАЛ: транспорт готов, Worker разблокирован.");
+            transportState = TRANSPORT_READY;
             isTransportWarmedUp = true;
-            transportLock.notifyAll(); // Гарантированно будим поток, уснувший на строке 58
+            transportLock.notifyAll();
+        }
+    }
+
+    public void notifyTransportFailed(String reason) {
+        synchronized (transportLock) {
+            if (transportState != TRANSPORT_PENDING) return;
+            transportFailureReason = reason != null ? reason : "unspecified";
+            transportState = TRANSPORT_FAILED;
+            isTransportWarmedUp = false;
+            transportLock.notifyAll();
         }
     }
 
     public void resetTransportStatus() {
-        synchronized (transportLock) {
-            Log.e(TAG, "АВАРИЯ: Принудительный вывод воркера из ожидания из-за зависания ОС Android.");
-            isTransportWarmedUp = false;
-            transportLock.notifyAll(); // Вырываем поток из вечного wait(), чтобы не висел в памяти
-        }
+        notifyTransportFailed("connection reset/disconnected");
     }
 
     public void shutdown() {
