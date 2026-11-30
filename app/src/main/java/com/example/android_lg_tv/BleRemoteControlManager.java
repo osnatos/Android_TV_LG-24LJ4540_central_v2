@@ -19,6 +19,12 @@ import android.util.Log;
 @SuppressLint("MissingPermission")
 public class BleRemoteControlManager {
     private static volatile long startConnectTime = -1;
+    // Временные метки фактического CONNECTED и фактических GATT-записей громкости.
+    private volatile long lastConnectedTimeMs = -1;
+    private volatile long connectionSequence = 0;
+    private volatile long lastVolumeWriteTimeMs = -1;
+    private volatile long lastWakeCommandWriteTimeMs = -1;
+    private volatile boolean volumeWakeUpSequenceUsed = false;
     //    public boolean FastAdvMode = false; // Флаг фиксирует, что плата находится в режиме 100мс рекламы
 
     // Флаг фиксирует, что плата находится в режиме 2-секундной рекламы после простоя
@@ -100,6 +106,26 @@ public class BleRemoteControlManager {
     /** Returns the current GATT connection state for diagnostic gating. */
     public boolean isGattConnected() {
         return isGattConnected;
+    }
+
+    public long getLastConnectedTimeMs() {
+        return lastConnectedTimeMs;
+    }
+
+    public long getConnectionSequence() {
+        return connectionSequence;
+    }
+
+    public long getLastVolumeWriteTimeMs() {
+        return lastVolumeWriteTimeMs;
+    }
+
+    public boolean wasVolumeWakeUpSequenceUsed() {
+        return volumeWakeUpSequenceUsed;
+    }
+
+    public long getLastWakeCommandWriteTimeMs() {
+        return lastWakeCommandWriteTimeMs;
     }
 
     public void setTargetMacAddress(String macAddress) {
@@ -227,6 +253,9 @@ public class BleRemoteControlManager {
             if (characteristic != null) {
                 characteristic.setValue(payload);
                 boolean success = gatt.writeCharacteristic(characteristic);
+                // Точка отсчёта — фактический вызов writeCharacteristic для M100/M0,
+                // независимо от возвращённого Android boolean.
+                lastVolumeWriteTimeMs = android.os.SystemClock.elapsedRealtime();
                 if (success) {
                     Log.d(TAG, " [ВОРКЕР ТРАНСПОРТ] Прямой выстрел характеристики. Статус: " + success);
                     MainActivity.Group_Type = MainActivity.Volume_Type;
@@ -286,6 +315,7 @@ public class BleRemoteControlManager {
         Log.d(TAG, " [INIT] Запуск чистого нативного connectGatt с нуля.");
 
 
+        lastConnectedTimeMs = -1;
         startConnectTime = android.os.SystemClock.elapsedRealtime();
         //mBluetoothGatt = mTargetDevice.connectGatt(app, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
         mTargetDevice.connectGatt(app, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
@@ -345,6 +375,8 @@ public class BleRemoteControlManager {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
 
                 long currentTime = android.os.SystemClock.elapsedRealtime();
+                lastConnectedTimeMs = currentTime;
+                connectionSequence++;
                 long TimeForConnection = currentTime - startConnectTime;
                 Log.d("BleRemoteControlManager", "currentTime = " + currentTime);
                 Log.d("BleRemoteControlManager", "startConnectTime = " + startConnectTime);
@@ -621,6 +653,8 @@ public class BleRemoteControlManager {
 
     public void prepareVolumeTransaction() {
         setcurrentTransactionType(2); // VOLUME
+        volumeWakeUpSequenceUsed = false;
+        lastWakeCommandWriteTimeMs = -1;
     }
 
     public void DisconnectAndClose() {
@@ -646,6 +680,7 @@ public class BleRemoteControlManager {
         // Публикуем состояние до запуска асинхронного connectGatt и его callback.
         WakeUpCommand = true;
         runAdvertisingDiagnosticFlag = true;
+        lastConnectedTimeMs = -1;
         startConnectTime = android.os.SystemClock.elapsedRealtime();
         mTargetDevice.connectGatt(app, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
     }
@@ -661,6 +696,10 @@ public class BleRemoteControlManager {
             characteristic.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE); // нужно?
             characteristic.setValue(servicePayload);
             status = gatt.writeCharacteristic(characteristic); // Отправка сервисной команды 02
+            if (currentTransactionType == 2) {
+                // Сервисная запись не меняет 400-мс метку громкости.
+                lastWakeCommandWriteTimeMs = android.os.SystemClock.elapsedRealtime();
+            }
             if (status)
             { // Если отправка сервисной команды нормально, то отправка отложенной команды
                 if (currentTransactionType == 2) {  // Нажата кнопка громкости
@@ -671,7 +710,6 @@ public class BleRemoteControlManager {
                             disconnectEnable = false;
                             isBleBusy = false;
                             if (volumeWorker != null) {
-                                volumeWorker.setColdStartFlag(false); // есть соединение
             //                    notifyUiWorkerReleased(); // setAllButtonsEnabled(true) in MainActivity
                                 volumeWorker.notifyTransportIsReady(); // Будим воркер из чистого wait() для отправки М100
                                 Log.d(TAG, " [GATT-СТАРТ] Сигнал пробуждения гарантированно доставлен на монитор transportLock.");

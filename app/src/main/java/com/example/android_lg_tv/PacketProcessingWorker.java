@@ -57,6 +57,7 @@ public void run() {
                 continue;
             }
             realConnectTime = -1; // Фиксируем статус холодного старта
+            long connectionSequenceBefore = manager.getConnectionSequence();
             Log.i(TAG, "isStartPacket = " + isStartPacket);
             Log.i(TAG, "isFirstPair = " + isFirstPair);
 
@@ -76,17 +77,8 @@ public void run() {
                     }
                 }
 
-                // ГАРАНТИРОВАННО СТЕРИЛЬНЫЙ ПРОГРЕВ СОКЕТА ПОСЛЕ РЕАЛЬНОГО ПОДКЛЮЧЕНИЯ
-                try {
-                    Log.d(TAG, " [ВОРКЕР ЯДРО] Коллбэк коннекта получен! Начинаем прогрев сокета на "
-                            + MainActivity.BLE_STABILIZATION_DELAY_MS + " мс...");
-                    Thread.sleep(MainActivity.BLE_STABILIZATION_DELAY_MS);
-                } catch (InterruptedException e) {
-                    Log.w(TAG, "Прогрев воркера был прерван.");
-                }
-
-                Log.d(TAG, " [ВОРКЕР ЯДРО] Прогрев завершен! Канал полностью зафиксирован и стабилизирован.");
-                // isFirstPair остаётся true до расчёта времени первого M=100 в планировщике.
+                // Стабилизационная пауза рассчитывается ниже от фактического CONNECTED.
+                // Для пути 0xFD 0x02 используется отдельный интервал 850 мс.
 
             } else if (BoardSleepMode) {
                 if(isStartPacket) {
@@ -110,6 +102,32 @@ public void run() {
             //        continue;
             //    }
             }
+            long nowBeforeStabilization = android.os.SystemClock.elapsedRealtime();
+            long connectionSequenceAfter = manager.getConnectionSequence();
+
+            // Задержка применяется только после нового фактического CONNECTED.
+            // Если GATT уже был подключён, дополнительной паузы нет.
+            if (isStartPacket && connectionSequenceAfter != connectionSequenceBefore) {
+                long stabilizationDeadline;
+                if (manager.wasVolumeWakeUpSequenceUsed()) {
+                    long wakeWriteTime = manager.getLastWakeCommandWriteTimeMs();
+                    stabilizationDeadline = wakeWriteTime >= 0 ? wakeWriteTime + 850 : nowBeforeStabilization;
+                    Log.d(TAG, " [ВОРКЕР ЯДРО] Путь 0xFD 0x02: целевой момент M100 = write(0xFD 0x02) + 850 мс.");
+                } else {
+                    long connectedTime = manager.getLastConnectedTimeMs();
+                    stabilizationDeadline = connectedTime >= 0
+                            ? connectedTime + MainActivity.BLE_STABILIZATION_DELAY_MS
+                            : nowBeforeStabilization;
+                    Log.d(TAG, " [ВОРКЕР ЯДРО] Обычный путь: целевой момент M100 = CONNECTED + "
+                            + MainActivity.BLE_STABILIZATION_DELAY_MS + " мс.");
+                }
+
+                long stabilizationWait = stabilizationDeadline - nowBeforeStabilization;
+                if (stabilizationWait > 0) {
+                    Thread.sleep(stabilizationWait);
+                }
+            }
+
             realConnectTime = android.os.SystemClock.elapsedRealtime();
             // !!! ВЫЗЫВАЕМ ПЛАНИРОВЩИК АБСОЛЮТНОГО ЦЕЛЕВОГО ВРЕМЕНИ ВЫСТРЕЛА !!!
             TransmissionTask task = transmissionTimeScheduler(rawEvent, realConnectTime);
@@ -136,8 +154,22 @@ public void run() {
                 }
             }
 
+            // Минимум 400 мс между фактическими вызовами writeCharacteristic
+            // для M100/M0. Сервисная запись 0xFD 0x02 сюда не входит.
+            while (true) {
+                long previousVolumeWrite = manager.getLastVolumeWriteTimeMs();
+                if (previousVolumeWrite < 0) break;
+                long remaining = previousVolumeWrite + HoldingWindowTime
+                        - android.os.SystemClock.elapsedRealtime();
+                if (remaining <= 0) break;
+                Log.d(TAG, "[ВОРКЕР ТРАНСПОРТ] Фактический интервал M100/M0: ожидание "
+                        + remaining + " мс.");
+                Thread.sleep(remaining);
+            }
+
             // ПРЯМОЙ ВЫСТРЕЛ В ХАРАКТЕРИСТИКУ ХРАНИЛИЩА (Передаем строго 3 очищенных байта!)
             boolean sent = manager.sendVolumePacketDirectlyFromWorker(task.packet, isStartPacket);
+            lastGattExecuteTime = manager.getLastVolumeWriteTimeMs();
             if (!sent && isStartPacket) {
                 skipNextRelease = true;
                 forceColdStart();
@@ -180,7 +212,6 @@ public void run() {
             }
 
             marker = 100;
-            lastGattExecuteTime = targetTimeMs;
             lastCmdCode = event.cmdCode;
 
             Log.d(TAG, String.format(" [ПЛАНИРОВЩИК] Старт M=100. Целевое время: %d. Динамический сдвиг: %d мс", targetTimeMs, dynamicShift));
@@ -188,7 +219,7 @@ public void run() {
         } else if (event.type == ButtonEventQueue.TYPE_RELEASE) { // ACTION_UP
             // ACTION_UP сохраняет собственное время события. Не прибавляем к нему
             // dynamicShift: это смещение подключения, а не задержка отпускания пальца.
-            // STOP допускается не раньше чем через 400 мс после запланированного M=100.
+            // STOP планируется не раньше чем через 400 мс после фактического M100.
             long earliestStopTimeMs = lastGattExecuteTime + HoldingWindowTime;
             targetTimeMs = Math.max(event.timeMs, earliestStopTimeMs);
 
@@ -198,7 +229,6 @@ public void run() {
             }
 
             marker = 0; // Маркер конца (M=0)
-            lastGattExecuteTime = targetTimeMs; // Запоминаем время выстрела Стопа
 
             if (isFirstPair) {
                 isFirstPair = false; // Первая пара успешно улетела, канал переходит в горячий режим
