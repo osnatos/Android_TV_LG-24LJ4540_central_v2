@@ -481,25 +481,50 @@ public class BleRemoteControlManager {
 
         @Override
         public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                if (!BleReadOnlyStorage.isMapFixed()) {
-                    if (BleReadOnlyStorage.fixDeviceMap(gatt)) {
-                        Log.d(TAG, "Карта устройства успешно зафиксирована при первом старте. Отправка пакета.");
-                        isGattConnected = true;
-                        //   executeWriteCommand(gatt);
-                        executeMuteWrite(gatt);
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.e(TAG, "Системный сбой discoverServices, статус: " + status);
+                if (currentTransactionType == 2) {
+                    notifyVolumeTransportFailure("discoverServices failed, status=" + status);
+                } else {
+                    notifyUiError();
+                }
+                return;
+            }
+
+            if (!BleReadOnlyStorage.isMapFixed()) {
+                if (!BleReadOnlyStorage.fixDeviceMap(gatt)) {
+                    Log.e(TAG, "Не удалось зафиксировать карту: Характеристика не найдена.");
+                    if (currentTransactionType == 2) {
+                        notifyVolumeTransportFailure("fixDeviceMap failed after service discovery");
                     } else {
-                        Log.e(TAG, "Не удалось зафиксировать карту: Характеристика не найдена.");
                         notifyUiError();
                     }
+                    return;
+                }
+                Log.d(TAG, "Карта устройства успешно зафиксирована при первом старте.");
+            } else {
+                Log.d(TAG, "onServicesDiscovered. Используем зафиксированную карту пульта.");
+            }
+
+            isGattConnected = true;
+
+            if (currentTransactionType == 2) {
+                // Type 2 — только подготовка транспорта громкости. Не отправляем
+                // сервисный MUTE payload: M100/M0 планирует сам PacketProcessingWorker.
+                if (isBoardSleeping && WakeUpCommand) {
+                    isBoardSleeping = false;
+                    WakeUpCommand = false;
+                    Log.d(TAG, "[A-04] Type 2: GATT map готова; отправляем WAKE перед READY.");
+                    send_WakeUpCommand(gatt);
+                } else if (volumeWorker != null) {
+                    Log.d(TAG, "[A-04] Type 2: GATT map готова, WAKE не требуется; сообщаем READY.");
+                    volumeWorker.notifyTransportIsReady();
                 } else {
-                    Log.d(TAG, "onServicesDiscovered. Горячий старт: используем зафиксированную карту пульта");
-                    isGattConnected = true;
-                    executeMuteWrite(gatt);
+                    notifyVolumeTransportFailure("volumeWorker is null after service discovery");
                 }
             } else {
-                Log.e(TAG, "Системный сбой discoverServices, статус: " + status);
-                notifyUiError();
+                // Type 1 — существующий сервисный путь MUTE/WAKE сохраняется.
+                executeMuteWrite(gatt);
             }
         }
 
@@ -703,6 +728,8 @@ public class BleRemoteControlManager {
             if (status)
             { // Если отправка сервисной команды нормально, то отправка отложенной команды
                 if (currentTransactionType == 2) {  // Нажата кнопка громкости
+                    // Worker должен выбрать интервал 850 мс от фактической отправки WAKE.
+                    volumeWakeUpSequenceUsed = true;
                     mainHandler.postDelayed(() -> {
                         if (gatt != null && isGattConnected && BleReadOnlyStorage.getCurrentGatt() == gatt) {
                             Log.d(TAG, "[Освободить VolumeWorker] Ожидание 850мс завершено.");
