@@ -368,7 +368,13 @@ public class BleRemoteControlManager {
                 }
                 disconnectEnable = false;
                 isBleBusy = false;
-                if (currentTransactionType == 2) notifyVolumeTransportFailure("GATT callback status=" + status);
+                if (currentTransactionType == 2) {
+                    if (!BoardSleepMode && volumeWorker != null) {
+ //                       Log.e("BleRemoteControlManager", "test: status != GATT_SUCCESS");  // Natan test
+                        volumeWorker.forceColdStart();
+                    }
+                    notifyVolumeTransportFailure("GATT callback status=" + status);
+                }
                 return;
             }
 
@@ -415,7 +421,7 @@ public class BleRemoteControlManager {
                        } else {  // currentTransactionType = 1
                             Log.d(TAG, "Горячий старт: используем зафиксированную карту пульта.");
                             processPendingTransactions(gatt);
-                        }
+                       }
                     }
                 } else {
                     Log.d(TAG, "Discover Services");
@@ -475,7 +481,7 @@ public class BleRemoteControlManager {
 
                 // Гарантированно возвращаем свободу кнопкам пульта в UI!
                 disconnectEnable = false;
-                MainActivity.isBleBusy = false; // Возвращаем свободу интерфейсу пульта
+                MainActivity.isBleBusy = false; // Возвращаем свободу интерфейса пульта
             }
         }
 
@@ -738,7 +744,7 @@ public class BleRemoteControlManager {
                             isBleBusy = false;
                             if (volumeWorker != null) {
             //                    notifyUiWorkerReleased(); // setAllButtonsEnabled(true) in MainActivity
-                                volumeWorker.notifyTransportIsReady(); // Будим воркер из чистого wait() для отправки М100
+                                volumeWorker.notifyTransportIsReady(); // Будим воркер из чистого wait()
                                 Log.d(TAG, " [GATT-СТАРТ] Сигнал пробуждения гарантированно доставлен на монитор transportLock.");
                             } else {
                                 Log.e(TAG, " [GATT-СТАРТ] КРИТ: volumeWorker == null");
@@ -774,5 +780,3 @@ public class BleRemoteControlManager {
         }
     } // End off send_WakeUpCommand
 } // End off BleRemoteControlManager
-
-
