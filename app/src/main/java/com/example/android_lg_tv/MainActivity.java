@@ -117,6 +117,10 @@ public class MainActivity extends AppCompatActivity {
     private ButtonEventQueue volumeQueue;
     private PacketProcessingWorker volumeWorker;
 
+    // Короткая блокировка после отклонения PRESS переполненной FIFO.
+    // Не является интервалом между BLE-пакетами.
+    private boolean pressRejectedCooldown = false;
+
     public static Application getApp() {
         return sApplication;
     }
@@ -603,7 +607,36 @@ public class MainActivity extends AppCompatActivity {
                      }
 
                          // ШАГ 3: ОРИГИНАЛЬНАЯ ЗАПИСЬ ФФ — Патрон 0x01 легально падает в коробку!
-                    volumeQueue.putEvent(ButtonEventQueue.TYPE_PRESS, cmdCode, android.os.SystemClock.elapsedRealtime());
+                    boolean pressAccepted = volumeQueue.putEvent(
+                            ButtonEventQueue.TYPE_PRESS,
+                            cmdCode,
+                            android.os.SystemClock.elapsedRealtime());
+
+                    if (!pressAccepted) {
+                        // PRESS не попал в FIFO: соответствующий RELEASE отправлять нельзя.
+                        isVolumeButtonPressed = false;
+                        v.setPressed(false);
+                        VolumeLock = 3;
+                        pressRejectedCooldown = true;
+
+                        Log.w(TAG, "FIFO заполнена: PRESS отклонён; повторное нажатие временно заблокировано.");
+
+                        handler.postDelayed(() -> {
+                            if (pressRejectedCooldown) {
+                                pressRejectedCooldown = false;
+                                if (VolumeLock == 3 && !isVolumeButtonPressed) {
+                                    VolumeLock = 0;
+                                    Group_Type = 0;
+                                    isBleBusy = false;
+                                    setAllButtonsEnabled(true);
+                                    Log.d(TAG, "Блокировка после отклонённого PRESS снята.");
+                                }
+                            }
+                        }, 400);
+
+                        break;
+                    }
+
                     Log.i(TAG, " [UI-ТРИГГЕР] Запись ФФ выполнена.");
 
                     VolumeLock = 1; // закрыть DOUN на 400 мс
