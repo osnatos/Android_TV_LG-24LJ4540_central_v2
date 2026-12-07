@@ -117,9 +117,48 @@ public class MainActivity extends AppCompatActivity {
     private ButtonEventQueue volumeQueue;
     private PacketProcessingWorker volumeWorker;
 
-    // Короткая блокировка после отклонения PRESS переполненной FIFO.
-    // Не является интервалом между BLE-пакетами.
-    private boolean pressRejectedCooldown = false;
+    // Абсолютный срок короткой блокировки после отклонённого PRESS.
+    // Статический срок переживает пересоздание Activity; это не интервал BLE-пакетов.
+    private static volatile long pressRejectedCooldownUntilMs = 0L;
+
+    // Обработчик принадлежит экземпляру Activity и всегда снимается в onDestroy().
+    // Новая Activity при создании заново планирует остаток того же срока.
+    private final Runnable pressRejectedCooldownRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long remainingMs = pressRejectedCooldownUntilMs
+                    - android.os.SystemClock.elapsedRealtime();
+            if (remainingMs > 0L) {
+                handler.postDelayed(this, remainingMs);
+                return;
+            }
+
+            pressRejectedCooldownUntilMs = 0L;
+            Group_Type = 0;
+            isBleBusy = false;
+            setAllButtonsEnabled(true);
+            Log.d(TAG, "Блокировка после отклонённого PRESS снята.");
+        }
+    };
+
+    private boolean isPressRejectedCooldownActive() {
+        return android.os.SystemClock.elapsedRealtime() < pressRejectedCooldownUntilMs;
+    }
+
+    private void schedulePressRejectedCooldownFinish() {
+        handler.removeCallbacks(pressRejectedCooldownRunnable);
+        long remainingMs = pressRejectedCooldownUntilMs
+                - android.os.SystemClock.elapsedRealtime();
+        if (remainingMs > 0L) {
+            handler.postDelayed(pressRejectedCooldownRunnable, remainingMs);
+        } else if (pressRejectedCooldownUntilMs > 0L) {
+            // Срок истёк, пока предыдущая Activity уже была уничтожена.
+            pressRejectedCooldownUntilMs = 0L;
+            Group_Type = 0;
+            isBleBusy = false;
+            setAllButtonsEnabled(true);
+        }
+    }
 
     public static Application getApp() {
         return sApplication;
@@ -337,6 +376,8 @@ public class MainActivity extends AppCompatActivity {
 
         PermissionHelper.checkAndRequestBlePermissions(this); //
         isBleBusy = false; //
+        // Восстанавливаем остаток cooldown, если Activity была пересоздана.
+        schedulePressRejectedCooldownFinish();
 
         // НАЧАЛО ИНТЕГРАЦИИ: СЧИТЫВАНИЕ ПОСЛЕДНЕЙ РАБОЧЕЙ СЕССИИ И ИНИЦИАЛИЗАЦИЯ ПЛАШКИ
         boolean hasLastSavedDevice = manager.initializeLastSavedDevice(); //
@@ -427,6 +468,10 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        // Не позволяем отложенному callback старой Activity менять общее состояние
+        // и обращаться к её уже уничтоженному UI.
+        handler.removeCallbacks(pressRejectedCooldownRunnable);
+
         // Жестко тушим фоновый воркер конвейера при уничтожении приложения
         if (volumeWorker != null) {
             Log.d(TAG, "onDestroy: Остановка фоного воркера громкости...");
@@ -577,8 +622,9 @@ public class MainActivity extends AppCompatActivity {
                  case MotionEvent.ACTION_DOWN:
                     //       if(isBleBusy) return false;
                     RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин)
-                    if (VolumeLock > 0) {
-                        Log.d("ACTION_DOWN", "VolumeLock = " + VolumeLock);
+                    if (isPressRejectedCooldownActive() || VolumeLock > 0) {
+                        Log.d("ACTION_DOWN", "Нажатие заблокировано: cooldown="
+                                + isPressRejectedCooldownActive() + ", VolumeLock=" + VolumeLock);
                         return false;
                     }
                     Group_Type = Volume_Type;
@@ -616,23 +662,11 @@ public class MainActivity extends AppCompatActivity {
                         // PRESS не попал в FIFO: соответствующий RELEASE отправлять нельзя.
                         isVolumeButtonPressed = false;
                         v.setPressed(false);
-                        VolumeLock = 3;
-                        pressRejectedCooldown = true;
+                        pressRejectedCooldownUntilMs =
+                                android.os.SystemClock.elapsedRealtime() + 400L;
 
                         Log.w(TAG, "FIFO заполнена: PRESS отклонён; повторное нажатие временно заблокировано.");
-
-                        handler.postDelayed(() -> {
-                            if (pressRejectedCooldown) {
-                                pressRejectedCooldown = false;
-                                if (VolumeLock == 3 && !isVolumeButtonPressed) {
-                                    VolumeLock = 0;
-                                    Group_Type = 0;
-                                    isBleBusy = false;
-                                    setAllButtonsEnabled(true);
-                                    Log.d(TAG, "Блокировка после отклонённого PRESS снята.");
-                                }
-                            }
-                        }, 400);
+                        schedulePressRejectedCooldownFinish();
 
                         break;
                     }
