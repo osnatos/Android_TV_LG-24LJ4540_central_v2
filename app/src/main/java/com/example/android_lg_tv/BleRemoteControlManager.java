@@ -59,6 +59,22 @@ public class BleRemoteControlManager {
     // Автономные буферы очереди
     private String mBgChannelQueue = "";
     private int mBgChannelIndex = 0;
+    // True for the complete multi-digit channel operation, not just one GATT write.
+    private volatile boolean channelSequenceActive = false;
+
+    public boolean isChannelSequenceActive() {
+        return channelSequenceActive;
+    }
+
+    private void finishChannelSequence(String reason) {
+        if (channelSequenceActive) {
+            Log.d(TAG, "Канальная последовательность завершена/прервана: " + reason);
+        }
+        channelSequenceActive = false;
+        mBackgroundQueueHandler.removeCallbacks(mBackgroundQueueRunnable);
+        mBgChannelQueue = "";
+        mBgChannelIndex = 0;
+    }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static final String TAG = "BleRemoteControlManager";
@@ -325,6 +341,7 @@ public class BleRemoteControlManager {
        if (channelString == null || channelString.isEmpty()) return;
        Log.d(TAG, "4 [ФОН] Запуск изолированного конвейера каналов: " + channelString);
        mBackgroundQueueHandler.removeCallbacks(mBackgroundQueueRunnable);
+       channelSequenceActive = true;
        this.mBgChannelQueue = channelString;
        this.mBgChannelIndex = 0;
        set_DisconnectEnable(false);
@@ -358,6 +375,7 @@ public class BleRemoteControlManager {
                 notifyUionConnectionTimeMsec(-1);  // Не удалось связаться
                 runAdvertisingDiagnosticFlag = false;
                 isGattConnected = false;
+                finishChannelSequence("GATT connection status error=" + status);
                 BleReadOnlyStorage.invalidateTransport();
                 if (gatt != null) {
                     try {
@@ -429,6 +447,7 @@ public class BleRemoteControlManager {
                 }
             }
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                finishChannelSequence("GATT disconnected");
                 isGattConnected = false;
                 isBleBusy = false;  // Natan
                 VolumeLock = 0;  // Natan
@@ -494,6 +513,7 @@ public class BleRemoteControlManager {
                 } else {
                     notifyUiError();
                 }
+                finishChannelSequence("discoverServices failed, status=" + status);
                 return;
             }
 
@@ -505,6 +525,7 @@ public class BleRemoteControlManager {
                     } else {
                         notifyUiError();
                     }
+                    finishChannelSequence("device map not fixed");
                     return;
                 }
                 Log.d(TAG, "Карта устройства успешно зафиксирована при первом старте.");
@@ -601,10 +622,16 @@ public class BleRemoteControlManager {
                 }
             } else {
                 Log.d(TAG, "Ошибка записи writeCharacteristic");
+                if (currentTransactionType == 1 && channelSequenceActive) {
+                    finishChannelSequence("first/service channel write returned false");
+                }
                 notifyUiError();
             }
         } else {
             Log.e(TAG, "Ошибка executeMuteWrite: неверный пакет или характеристика");
+            if (currentTransactionType == 1 && channelSequenceActive) {
+                finishChannelSequence("invalid first/service channel payload or characteristic");
+            }
             notifyUiError();
         }
     }
@@ -613,9 +640,10 @@ public class BleRemoteControlManager {
         if (mBgChannelIndex >= mBgChannelQueue.length()) {
             Log.d(TAG, "4 [ФОН-ФИНАЛ] Очередь полностью улетела в эфир. Освобождаем мост.");
             set_DisconnectEnable(true);
-            Disconnect(gatt);
+            // Keep the VOL lock through the delayed GATT disconnect window.
             mBgChannelQueue = "";
             mBgChannelIndex = 0;
+            Disconnect(gatt);
             notifyUiComplete();
             return;
         }
@@ -634,6 +662,7 @@ public class BleRemoteControlManager {
             Log.d(TAG, "[ФОН-ЭКСПРЕСС] Нативная запись в GATT статус: " + success);
         } else {
             Log.e(TAG, "[ФОН-КРИТ] Характеристика не найдена! Аварийный выход.");
+            finishChannelSequence("volume characteristic missing during channel queue");
             notifyUiError();
             return;
         }
@@ -647,6 +676,9 @@ public class BleRemoteControlManager {
          if ((gatt != null) && disconnectEnable) {
              Log.w(TAG, "[GATT] Сработал таймаут 550мс. Линк закрыт.");
              gatt.disconnect();
+         }
+         if (channelSequenceActive) {
+             finishChannelSequence("channel queue finished; delayed disconnect initiated");
          }
 
          // Разблокируем UI строго ПОСЛЕ реального дисконнекта ---

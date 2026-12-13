@@ -27,6 +27,11 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.example.android_lg_tv.databinding.ActivityMainBinding;
+import android.view.View;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
 
 public class MainActivity extends AppCompatActivity {
     public static MainActivity instance;
@@ -170,10 +175,27 @@ public class MainActivity extends AppCompatActivity {
         sApplication = getApplication(); //
 
         // 1. Инициализация разметки и системного тулбара
-        binding = ActivityMainBinding.inflate(getLayoutInflater()); //
-        setContentView(binding.getRoot()); //
+        binding = ActivityMainBinding.inflate(getLayoutInflater());
+        setContentView(binding.getRoot());
         instance = this;
 
+        ViewCompat.setOnApplyWindowInsetsListener(binding.getRoot(), (v, insets) -> {
+            boolean isLandscape = getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+
+            if (isLandscape) {
+                Insets cutout = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                // Сдвигаем ТОЛЬКО левый и правый края (от выреза камеры и панели навигации),
+                // не трогая верх (тулбар сам обрабатывает статус-бар) и низ
+                v.setPadding(cutout.left, 0, cutout.right, 0);
+            } else {
+                // В портретном режиме возвращаем исходные отступы без изменений
+                v.setPadding(0, 0, 0, 0);
+            }
+            return insets;
+        });
 
         setSupportActionBar(binding.toolbar); //
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); //
@@ -370,6 +392,9 @@ public class MainActivity extends AppCompatActivity {
         binding.buttonChPlus.setOnTouchListener(standardTouchListener); //
         binding.buttonEsc.setOnTouchListener(standardTouchListener); //
         binding.buttonSelect.setOnTouchListener(standardTouchListener); //
+        binding.btnStop.setOnTouchListener(standardTouchListener);
+        binding.btnRewind.setOnTouchListener(standardTouchListener);
+        binding.btnForward.setOnTouchListener(standardTouchListener);
 
         binding.buttonVolPlus.setOnTouchListener(volumeTouchListener); //
         binding.buttonVolMinus.setOnTouchListener(volumeTouchListener); //
@@ -386,11 +411,11 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (!hasLastSavedDevice) {
-            android.util.Log.d("MainActivity", "Первый запуск: в памяти пусто. Автоматически открываем выбор."); //
-            android.content.Intent intent = new android.content.Intent(MainActivity.this, SelectDeviceActivity.class); //
+            Log.d("MainActivity", "Первый запуск: в памяти пусто. Автоматически открываем выбор."); //
+            Intent intent = new Intent(MainActivity.this, SelectDeviceActivity.class); //
             startActivity(intent); //
         } else {
-            android.util.Log.d("MainActivity", "Успешный холодный старт пульта. Поднята последняя рабочая сессия."); //
+            Log.d("MainActivity", "Успешный холодный старт пульта. Поднята последняя рабочая сессия."); //
         }
 
     } // Конец onCreate
@@ -405,7 +430,7 @@ public class MainActivity extends AppCompatActivity {
         handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS);
 
         /* ================================================================= */
-        /* TEMPORARY TEST: Delayed service wakeup injection (1.5s delay)    */
+        /* Delayed service wakeup injection (750ms delay)    */
         /* ================================================================= */
         handler.postDelayed(new Runnable() {
             @Override
@@ -415,7 +440,7 @@ public class MainActivity extends AppCompatActivity {
 
                 sendServiceCommand(SERV_CMD_WAKE); // Fires raw 0xFD 0x02 directly to GATT bypassing queues
             }
-        }, 750); // 1500 ms window allows the phone to securely scan and catch the 2-sec slow adv
+        }, 750); // 750 ms window allows the phone to securely scan and catch the 2-sec slow adv
 
         if (binding.tvStatusStrip != null && manager != null) {
             binding.tvStatusStrip.setText(manager.getCurrentDeviceStatusString());
@@ -573,6 +598,18 @@ public class MainActivity extends AppCompatActivity {
                     singleShotData[0] = (byte) 0xFE;
                     singleShotData[1] = 0x08;
                     Log.d(TAG, "CH Plus: Выстрел по касанию.");
+                } else if (id == R.id.btn_stop) {
+                    singleShotData[0] = (byte) 0xFE;
+                    singleShotData[1] = 0x70;
+                    Log.d(TAG, "STOP: Выстрел по касанию.");
+                } else if (id == R.id.btn_forward) {
+                    singleShotData[0] = (byte) 0xFE;
+                    singleShotData[1] = 0x74;
+                    Log.d(TAG, "FFWD: Выстрел по касанию.");
+                } else if (id == R.id.btn_rewind) {
+                    singleShotData[0] = (byte) 0xFE;
+                    singleShotData[1] = 0x71;
+                    Log.d(TAG, "REWIND: Выстрел по касанию.");
                 } else {
                     return false;
                 }
@@ -622,6 +659,12 @@ public class MainActivity extends AppCompatActivity {
                  case MotionEvent.ACTION_DOWN:
                     //       if(isBleBusy) return false;
                     RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин)
+                    // Во время полной автоматической передачи номера канала VOL запрещена.
+                    // Проверяем до изменения transaction type и до помещения PRESS в FIFO.
+                    if (manager.isChannelSequenceActive()) {
+                        Log.d(TAG, "Нажатие громкости отклонено: передаётся номер канала.");
+                        return false;
+                    }
                     if (isPressRejectedCooldownActive() || VolumeLock > 0) {
                         Log.d("ACTION_DOWN", "Нажатие заблокировано: cooldown="
                                 + isPressRejectedCooldownActive() + ", VolumeLock=" + VolumeLock);

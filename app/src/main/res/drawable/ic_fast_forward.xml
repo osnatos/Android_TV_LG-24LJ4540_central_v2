@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Левый треугольник перемотки вперёд -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M4,6.5v11l8.6,-5.5z" />
+
+    <!-- Правый треугольник перемотки вперёд -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12.6,6.5v11l8.6,-5.5z" />
+
+</vector>

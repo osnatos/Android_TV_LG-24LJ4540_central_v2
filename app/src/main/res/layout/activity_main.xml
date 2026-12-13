@@ -126,7 +126,7 @@
         android:id="@+id/button_ch_minus"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="200dp"
+        android:layout_marginTop="150dp"
         android:text="CH -"
         app:layout_constraintStart_toStartOf="@+id/button_vol_minus"
         app:layout_constraintTop_toBottomOf="@+id/button_vol_minus" />
@@ -193,6 +193,49 @@
         app:layout_constraintBottom_toBottomOf="@id/btn_pause"
         app:layout_constraintStart_toStartOf="@id/button_ch_plus"
         app:layout_constraintTop_toTopOf="@id/btn_pause" />
+    <Button
+        android:id="@+id/btn_rewind"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:minHeight="48dp"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        app:icon="@drawable/ic_rewind"
+        app:iconGravity="textStart"
+        app:iconPadding="0dp"
+        app:iconSize="28dp"
+        app:layout_constraintStart_toStartOf="@+id/button_ch_minus"
+        app:layout_constraintTop_toBottomOf="@+id/btn_pause" />
 
+    <Button
+        android:id="@+id/btn_forward"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        app:icon="@drawable/ic_fast_forward"
+        app:iconGravity="textStart"
+        app:iconPadding="0dp"
+        app:iconSize="28dp"
+        app:layout_constraintBottom_toBottomOf="@id/btn_rewind"
+        app:layout_constraintStart_toStartOf="@id/button_ch_plus"
+        app:layout_constraintTop_toTopOf="@id/btn_rewind" />
+
+    <Button
+        android:id="@+id/btn_stop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        app:icon="@drawable/ic_stop"
+        app:iconGravity="textStart"
+        app:iconPadding="0dp"
+        app:iconSize="28dp"
+        app:layout_constraintBottom_toBottomOf="@id/btn_rewind"
+        app:layout_constraintStart_toStartOf="@+id/button_ch_number"
+        app:layout_constraintTop_toTopOf="@id/btn_rewind" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>
