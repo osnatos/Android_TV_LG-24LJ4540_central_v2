@@ -593,7 +593,7 @@ public class MainActivity extends AppCompatActivity {
                 } else if (id == R.id.button_mute) {
                     singleShotData[0] = NEC_code;
                     singleShotData[1] = 0x09;
-                    Log.d(TAG, "MUTE: Выстрел по касанию.");
+                    Log.d(TAG, "Кнопка MUTE: Выстрел по касанию.");
                 } else if (id == R.id.button_ON) {
                     singleShotData[0] = NEC_code;
                     singleShotData[1] = 0x08;

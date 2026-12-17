@@ -237,11 +237,11 @@ public class BleRemoteControlManager {
 
         BluetoothGatt gatt = BleReadOnlyStorage.getCurrentGatt();
         if (gatt != null && isGattConnected) {
-            Log.d(TAG, "MUTE (Горячий старт): Отправка.");
+            Log.d(TAG, "Команда по нажатию (Горячий старт): Отправка.");
             gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
             executeMuteWrite(gatt);
         } else {
-            Log.d(TAG, "MUTE (Холодный старт): [initiateConnection]");
+            Log.d(TAG, "Команда по нажатию (Холодный старт): [initiateConnection]");
             initiateConnection(gatt);
         }
     }
