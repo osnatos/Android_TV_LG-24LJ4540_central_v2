@@ -547,9 +547,29 @@ public class MainActivity extends AppCompatActivity {
 
     private long lastClickTime = 0;
     private static final long CLICK_DEBOUNCE_MS = 300;
+
+    // Поглощаем весь жест кнопки, начавшийся во время передачи номера канала.
+    // Флаг нужен, чтобы ACTION_UP/ACTION_CANCEL не прошёл после завершения очереди.
+    private boolean standardTouchBlockedByChannelSequence = false;
+    private boolean volumeTouchBlockedByChannelSequence = false;
     private final View.OnTouchListener standardTouchListener = new View.OnTouchListener() {
         @Override
         public boolean onTouch(View v, MotionEvent event) {
+            final int action = event.getActionMasked();
+
+            // Во время передачи номера не пропускаем посторонние касания.
+            // Поглощаем весь жест, даже если очередь завершится до ACTION_UP.
+            if (standardTouchBlockedByChannelSequence || manager.isChannelSequenceActive()) {
+                if (action == MotionEvent.ACTION_DOWN) {
+                    standardTouchBlockedByChannelSequence = true;
+                    Log.d(TAG, "Касание отклонено: передаётся номер канала.");
+                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    standardTouchBlockedByChannelSequence = false;
+                }
+                return true;
+            }
+
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 if (isBleBusy) return false;
                 RestartIdleTimer(); // Взвести таймер для отправки сервисной команды 01 (реклама 2сек)
@@ -648,6 +668,21 @@ public class MainActivity extends AppCompatActivity {
     private final View.OnTouchListener volumeTouchListener = new View.OnTouchListener() {
         @Override
         public boolean onTouch(View v, MotionEvent event) {
+            final int action = event.getActionMasked();
+
+            // Проверяем до изменения cmdCode, transaction type и постановки событий в FIFO.
+            // Если очередь завершится до отпускания кнопки, остаток жеста всё равно поглощается.
+            if (volumeTouchBlockedByChannelSequence || manager.isChannelSequenceActive()) {
+                if (action == MotionEvent.ACTION_DOWN) {
+                    volumeTouchBlockedByChannelSequence = true;
+                    Log.d(TAG, "Нажатие громкости отклонено: передаётся номер канала.");
+                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    volumeTouchBlockedByChannelSequence = false;
+                }
+                return true;
+            }
+
             final int id = v.getId();
             // Атомарный "именной билет" кнопки: 0x02 для Плюса, 0x03 для Минуса
             //      final byte cmdCode = (id == R.id.button_vol_plus) ? (byte) 0x02 : (byte) 0x03;
