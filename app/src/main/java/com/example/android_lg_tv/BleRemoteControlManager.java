@@ -310,6 +310,12 @@ public class BleRemoteControlManager {
     }
 
    public void initiateConnection(BluetoothGatt gatt) {
+        if (mTargetDevice == null || BOARD_MAC == null || BOARD_MAC.isEmpty()) {
+           Log.w(TAG, " [initiateConnection] Устройство не выбрано (mTargetDevice == null). Подключение отменено.");
+              isBleBusy = false;
+              notifyUiError();
+              return;
+        }
         if (isGattConnected) {
             Log.w(TAG, " [initiateConnection] isGattConnected = true");
             if (currentTransactionType == 2 && volumeWorker != null) volumeWorker.notifyTransportIsReady();
@@ -739,6 +745,12 @@ public class BleRemoteControlManager {
     }
 
     public void ResumeAfterTimeout() {
+        if (mTargetDevice == null || BOARD_MAC == null || BOARD_MAC.isEmpty()) {
+            Log.w(TAG, "ResumeAfterTimeout отменен: mTargetDevice == null");
+            isBleBusy = false;
+            notifyUiError();
+            return;
+        }
         Log.d(TAG, "ResumeAfterTimeout (Холодный старт): [Connection]");
         // Публикуем состояние до запуска асинхронного connectGatt и его callback.
         WakeUpCommand = true;

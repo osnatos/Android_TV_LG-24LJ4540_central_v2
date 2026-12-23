@@ -67,6 +67,11 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable idleRunnable = new Runnable() {
         @Override
         public void run() {
+            String currentMac = (manager != null) ? manager.getCurrentDeviceName() : null;
+            if (currentMac == null || currentMac.isEmpty()) {
+                Log.d(TAG, "Таймер простоя истек, но MAC-адрес пуст. Команда сна отменена.");
+                return;
+            }
             Log.d(TAG, "Таймер простоя смартфона истек. Перевод платы в режим сна...");
 
             // 1. Предварительно взводим флаг сна пульта
@@ -432,17 +437,26 @@ public class MainActivity extends AppCompatActivity {
         /* ================================================================= */
         /* Delayed service wakeup injection (750ms delay)    */
         /* ================================================================= */
-        handler.postDelayed(new Runnable() {
+        String currentMac = (manager != null) ? manager.getCurrentDeviceName() : null;
+        if (currentMac != null && !currentMac.isEmpty()) {
+          handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                String macAtExecution = (manager != null) ? manager.getCurrentDeviceName() : null;
+                if (macAtExecution == null || macAtExecution.isEmpty()) {
+                    android.util.Log.w("MainActivity", "750ms wake up отменен: MAC-адрес пуст.");
+                    return;
+                }
                 //    android.util.Log.d("MainActivity", "Executing 1.5s delayed test wake-up call...");
                 android.util.Log.d("MainActivity", "Executing 750ms delayed test wake up call...");
 
                 sendServiceCommand(SERV_CMD_WAKE); // Fires raw 0xFD 0x02 directly to GATT bypassing queues
             }
-        }, 750); // 750 ms window allows the phone to securely scan and catch the 2-sec slow adv
-
-        if (binding.tvStatusStrip != null && manager != null) {
+          }, 750); // 750 ms window allows the phone to securely scan and catch the 2-sec slow adv
+        } else {
+            android.util.Log.d("MainActivity", "onResume: MAC-адрес не задан, отложенный wake up пропущен.");
+        }
+         if (binding.tvStatusStrip != null && manager != null) {
             binding.tvStatusStrip.setText(manager.getCurrentDeviceStatusString());
             android.util.Log.d("MainActivity", "Плашка статуса успешно обновлена на лету.");
         }
