@@ -27,7 +27,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 import com.example.android_lg_tv.databinding.ActivityMainBinding;
-import android.view.View;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -38,6 +37,9 @@ public class MainActivity extends AppCompatActivity {
     public static final long VOLUME_WATCHDOG_TIMEOUT_MS = 15000; // 15sec
     public static final long BLE_STABILIZATION_DELAY_MS = 350;  // Natan
 //    public static final long BLE_BoardSleepMode_DELAY_MS = 50;  // Natan
+
+    // [ЭТАП 1] Страховочный таймер (Watchdog) для одиночных 2-байтных команд
+    private static final long SINGLE_SHOT_WATCHDOG_MS = 9000L;
 
     private static final byte NEC_code = 0x04;
     //   private static final byte cmdCode_VolPlus = 0x02;
@@ -63,7 +65,7 @@ public class MainActivity extends AppCompatActivity {
     // Таймер простоя смартфона (120 000 мс = 2 минуты)
     //  private static final long APP_IDLE_TIMEOUT_MS = 120000; // 120 000 мс = 2 минуты
     private static final long APP_IDLE_TIMEOUT_MS = 30000; // 30 000 мс = 30 sec
-//    private static final long APP_IDLE_TIMEOUT_MS = 180000; // 180 000 мс = 3 минуты
+    //    private static final long APP_IDLE_TIMEOUT_MS = 180000; // 180 000 мс = 3 минуты
     private final Runnable idleRunnable = new Runnable() {
         @Override
         public void run() {
@@ -122,6 +124,28 @@ public class MainActivity extends AppCompatActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static Application sApplication;
     private TextView bond_status;
+
+    // [ЭТАП 1] Watchdog для одиночных 2-байтных команд
+    private final Runnable singleShotWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isBleBusy && !isVolumeButtonPressed && Group_Type != Volume_Type) {
+                Log.w(TAG, "[WATCHDOG] Таймаут 2-байтной команды (" + SINGLE_SHOT_WATCHDOG_MS + " мс). Аварийная разблокировка UI.");
+                isBleBusy = false;
+                Group_Type = 0;
+                setAllButtonsEnabled(true);
+            }
+        }
+    };
+// --- КОНЕЦ ЧАСТИ 1А ---
+private void armSingleShotWatchdog() {
+    handler.removeCallbacks(singleShotWatchdogRunnable);
+    handler.postDelayed(singleShotWatchdogRunnable, SINGLE_SHOT_WATCHDOG_MS);
+}
+
+    public void disarmSingleShotWatchdog() {
+        handler.removeCallbacks(singleShotWatchdogRunnable);
+    }
 
     // Компоненты 3-байтового конвейера громкости
     private ButtonEventQueue volumeQueue;
@@ -233,7 +257,7 @@ public class MainActivity extends AppCompatActivity {
         // НАШ ПОСЛЕДНИЙ МОСТ: Передаем ссылку на запущенный воркер внутрь менеджера!
         manager.setVolumeWorker(volumeWorker);
         // ====== КОНЕЦ ИНТЕГРАЦИИ ======
-
+// --- КОНЕЦ ЧАСТИ 1Б ---
         // Коллбек синхронизации UI
         manager.setUiCallback(new BleRemoteControlManager.BleUiCallback() { //
             @Override
@@ -244,9 +268,9 @@ public class MainActivity extends AppCompatActivity {
 
                     case MUTE_Type:
                         Log.d(TAG, "MUTE_Type (SingleShotCommand)");
-        //                isBleBusy = false;           // Освобождаем только после дисконнект
-        //                setAllButtonsEnabled(true);  // Освобождаем только после дисконнект ???
-        //                RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин)
+                        //                isBleBusy = false;           // Освобождаем только после дисконнект
+                        //                setAllButtonsEnabled(true);  // Освобождаем только после дисконнект ???
+                        //                RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин)
                         break;
 
                     case Volume_Type:
@@ -289,8 +313,8 @@ public class MainActivity extends AppCompatActivity {
                             }, SEQUENTIAL_DELAY); // 400 мс интервала между цифрами
                         } else {
                             // Если вся строка успешно отправилась — полностью освобождаем интерфейс и очищаем буфер
-                 //           isBleBusy = false;           // Освобождаем только после дисконнект
-                //            setAllButtonsEnabled(true);  // Освобождаем только после дисконнект ???
+                            //           isBleBusy = false;           // Освобождаем только после дисконнект
+                            //            setAllButtonsEnabled(true);  // Освобождаем только после дисконнект ???
                             RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин) ???
                             pendingChannelQueue = "";
                             Group_Type = 0; //
@@ -307,6 +331,7 @@ public class MainActivity extends AppCompatActivity {
             public void onCriticalError() {
                 // Ошибка передачи не означает, что пользователь физически отпустил кнопку.
                 // Сохраняем состояние удержания до ACTION_UP / ACTION_CANCEL.
+                disarmSingleShotWatchdog(); // [ЭТАП 1]
                 isBleBusy = false;
                 if (isVolumeButtonPressed) {
                     // Восстанавливаем страховочный таймер: на спящем пути он мог быть снят
@@ -315,6 +340,7 @@ public class MainActivity extends AppCompatActivity {
                     Log.w(TAG, "BLE ошибка при удержании громкости: ожидаем ACTION_UP/ACTION_CANCEL или watchdog.");
                 } else {
                     handler.removeCallbacks(volumeWatchdogTimerRunnable);
+        //            isM100_Flag = false;
                     setAllButtonsEnabled(true);
                 }
 
@@ -329,32 +355,33 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onConnectionTimeMsec(long ConnectionTimeMsec) {
                 runOnUiThread(() -> {
-    //                 android.widget.Toast.makeText(MainActivity.this, "Длительность соединения = "
-    //                        + ConnectionTimeMsec + "мсек", android.widget.Toast.LENGTH_LONG).show();
+                    //                 android.widget.Toast.makeText(MainActivity.this, "Длительность соединения = "
+                    //                        + ConnectionTimeMsec + "мсек", android.widget.Toast.LENGTH_LONG).show();
                     if (bond_status != null) {
-                      if(ConnectionTimeMsec == -1) {
-                          bond_status.setText("Статус: Вне зоны / Выкл.");
-                          bond_status.setBackgroundColor(ContextCompat.
+                        if(ConnectionTimeMsec == -1) {
+                            disarmSingleShotWatchdog(); // [ЭТАП 1]
+                            bond_status.setText("Статус: Вне зоны / Выкл.");
+                            bond_status.setBackgroundColor(ContextCompat.
                                     getColor(MainActivity.this, R.color.holo_orange_light));
-                          isBleBusy = false;
-                          setAllButtonsEnabled(true);
-         //                 manager.FastAdvMode = false;   // Natan 26-11-2026
-                      }
-                      else if(ConnectionTimeMsec <= 1000) {
-                      //    bond_status.setText("Статус: Активен (100мс)");
-                          bond_status.setText("Cоединен. ( "  + ConnectionTimeMsec + " мс )");
-                          bond_status.setBackgroundColor(ContextCompat.
-                                  getColor(MainActivity.this, R.color.blue_light_color));
-            //              manager.FastAdvMode = true;   // Natan 26-11-2026
+                            isBleBusy = false;
+                            setAllButtonsEnabled(true);
+                            //                 manager.FastAdvMode = false;   // Natan 26-11-2026
+                        }
+                        else if(ConnectionTimeMsec <= 1000) {
+                            //    bond_status.setText("Статус: Активен (100мс)");
+                            bond_status.setText("Cоединен. ( "  + ConnectionTimeMsec + " мс )");
+                            bond_status.setBackgroundColor(ContextCompat.
+                                    getColor(MainActivity.this, R.color.blue_light_color));
+                            //              manager.FastAdvMode = true;   // Natan 26-11-2026
 
-                      } else {
-                    //      bond_status.setText("Статус: Сон (2 сек)");
-                          bond_status.setText("Cоединен. ( "  + ConnectionTimeMsec + " мс )");
-                          bond_status.setBackgroundColor(ContextCompat.
-                                  getColor(MainActivity.this, R.color.colorDeepPurple));
-        //                  manager.FastAdvMode = false;   // Natan 26-11-2026
+                        } else {
+                            //      bond_status.setText("Статус: Сон (2 сек)");
+                            bond_status.setText("Cоединен. ( "  + ConnectionTimeMsec + " мс )");
+                            bond_status.setBackgroundColor(ContextCompat.
+                                    getColor(MainActivity.this, R.color.colorDeepPurple));
+                            //                  manager.FastAdvMode = false;   // Natan 26-11-2026
 
-                      }
+                        }
                     }
                 });
             }
@@ -372,21 +399,28 @@ public class MainActivity extends AppCompatActivity {
             }
             @Override
             public void onDisconnect() {
+                // [ЭТАП 1] Снимаем Watchdog и разблокируем кнопки после реального разрыва
+                disarmSingleShotWatchdog();
+                if (!isVolumeButtonPressed && !manager.isChannelSequenceActive()) {
+                    isBleBusy = false;
+                    //        isM100_Flag = false;
+                    setAllButtonsEnabled(true);
+                }
+
                 if (bond_status != null) {
                     bond_status.setText("Статус: Дисконнект");
                     bond_status.setBackgroundColor(ContextCompat.
                             getColor(MainActivity.this, R.color.holo_orange_light));
 
-                //    bond_status.setText("Статус: Отключен; режим рекламы не проверен");
+                    //    bond_status.setText("Статус: Отключен; режим рекламы не проверен");
                     bond_status.setText("Связь отключена");
                     bond_status.setBackgroundColor(ContextCompat.
                             getColor(MainActivity.this, R.color.holo_orange_light));
                 }
             }
 
-
         });  // End off manager.setUiCallback
-
+// --- КОНЕЦ ЧАСТИ 2А ---
         // Назначаем слушатели тачей
         binding.buttonMute.setOnTouchListener(standardTouchListener);
         binding.buttonON.setOnTouchListener(standardTouchListener); //
@@ -439,24 +473,24 @@ public class MainActivity extends AppCompatActivity {
         /* ================================================================= */
         String currentMac = (manager != null) ? manager.getCurrentDeviceName() : null;
         if (currentMac != null && !currentMac.isEmpty()) {
-          handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                String macAtExecution = (manager != null) ? manager.getCurrentDeviceName() : null;
-                if (macAtExecution == null || macAtExecution.isEmpty()) {
-                    android.util.Log.w("MainActivity", "750ms wake up отменен: MAC-адрес пуст.");
-                    return;
-                }
-                //    android.util.Log.d("MainActivity", "Executing 1.5s delayed test wake-up call...");
-                android.util.Log.d("MainActivity", "Executing 750ms delayed test wake up call...");
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    String macAtExecution = (manager != null) ? manager.getCurrentDeviceName() : null;
+                    if (macAtExecution == null || macAtExecution.isEmpty()) {
+                        android.util.Log.w("MainActivity", "750ms wake up отменен: MAC-адрес пуст.");
+                        return;
+                    }
+                    //    android.util.Log.d("MainActivity", "Executing 1.5s delayed test wake-up call...");
+                    android.util.Log.d("MainActivity", "Executing 750ms delayed test wake up call...");
 
-                sendServiceCommand(SERV_CMD_WAKE); // Fires raw 0xFD 0x02 directly to GATT bypassing queues
-            }
-          }, 750); // 750 ms window allows the phone to securely scan and catch the 2-sec slow adv
+                    sendServiceCommand(SERV_CMD_WAKE); // Fires raw 0xFD 0x02 directly to GATT bypassing queues
+                }
+            }, 750); // 750 ms window allows the phone to securely scan and catch the 2-sec slow adv
         } else {
             android.util.Log.d("MainActivity", "onResume: MAC-адрес не задан, отложенный wake up пропущен.");
         }
-         if (binding.tvStatusStrip != null && manager != null) {
+        if (binding.tvStatusStrip != null && manager != null) {
             binding.tvStatusStrip.setText(manager.getCurrentDeviceStatusString());
             android.util.Log.d("MainActivity", "Плашка статуса успешно обновлена на лету.");
         }
@@ -510,6 +544,7 @@ public class MainActivity extends AppCompatActivity {
         // Не позволяем отложенному callback старой Activity менять общее состояние
         // и обращаться к её уже уничтоженному UI.
         handler.removeCallbacks(pressRejectedCooldownRunnable);
+        handler.removeCallbacks(singleShotWatchdogRunnable); // [ЭТАП 1]
 
         // Жестко тушим фоновый воркер конвейера при уничтожении приложения
         if (volumeWorker != null) {
@@ -558,8 +593,8 @@ public class MainActivity extends AppCompatActivity {
         androidx.appcompat.app.AlertDialog dialog = builder.create();
         dialog.show();
     }
-
-    private long lastClickTime = 0;
+// --- КОНЕЦ ЧАСТИ 2Б ---
+private long lastClickTime = 0;
     private static final long CLICK_DEBOUNCE_MS = 300;
 
     // Поглощаем весь жест кнопки, начавшийся во время передачи номера канала.
@@ -659,23 +694,19 @@ public class MainActivity extends AppCompatActivity {
                     BoardSleepMode = true;
                     manager.pendingMutePayload = singleShotData;
                     BleRemoteControlManager.getInstance().ResumeAfterTimeout();
-                 } else {
+                } else {
                     manager.sendSingleShotCommand(singleShotData);
                 }
 
-                handler.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        setAllButtonsEnabled(true);
-                        isBleBusy = false;
-                    }
-                }, 400);
+                // [ЭТАП 1] Удалён преждевременный 400-мс таймер разблокировки UI.
+                // Кнопки включатся строго после завершения окна 550 мс в Disconnect() / STATE_DISCONNECTED.
+                armSingleShotWatchdog();
                 return true;
             }
             return false;
         }
     };
-
+// --- КОНЕЦ ЧАСТИ 3А ---
     /**
      * ГИБРИДНЫЙ КОНВЕЙЕРНЫЙ СЛУШАТЕЛЬ ГРОМКОСТИ С ФИКСАЦИЕЙ
      */
@@ -701,11 +732,11 @@ public class MainActivity extends AppCompatActivity {
             // Атомарный "именной билет" кнопки: 0x02 для Плюса, 0x03 для Минуса
             //      final byte cmdCode = (id == R.id.button_vol_plus) ? (byte) 0x02 : (byte) 0x03;
             cmdCode = (id == R.id.button_vol_plus) ? (byte) 0x02 : (byte) 0x03;
- //           manager.setcurrentTransactionType(2);  // Natan
-  //          handler.removeCallbacks(idleRunnable);
-  //          handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS); // Перезапустить Таймер простоя смартфона (2мин)
-             switch (event.getAction()) {
-                 case MotionEvent.ACTION_DOWN:
+            //           manager.setcurrentTransactionType(2);  // Natan
+            //          handler.removeCallbacks(idleRunnable);
+            //          handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS); // Перезапустить Таймер простоя смартфона (2мин)
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
                     //       if(isBleBusy) return false;
                     RestartIdleTimer();  // Перезапустить Таймер простоя смартфона (2мин)
                     // Во время полной автоматической передачи номера канала VOL запрещена.
@@ -719,13 +750,14 @@ public class MainActivity extends AppCompatActivity {
                                 + isPressRejectedCooldownActive() + ", VolumeLock=" + VolumeLock);
                         return false;
                     }
+                    disarmSingleShotWatchdog(); // [ЭТАП 1] Гасим Watchdog одиночной кнопки при переходе на громкость
                     Group_Type = Volume_Type;
                     manager.setcurrentTransactionType(2);  // Natan
                     // ШАГ 1: Лог и проверка интерфейсного замка на самом входе
                     Log.d("UI_TEST", " [ТАЧ ГРОМКОСТЬ] Клик зафиксирован! Текущий статус MainActivity.isBleBusy = " + isBleBusy);
                     // ШАГ 2: Обновление таймеров и визуального фокуса кнопки
-             //       handler.removeCallbacks(idleRunnable);
-             //       handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS); // Перезапустить Таймер простоя смартфона (2мин)
+                    //       handler.removeCallbacks(idleRunnable);
+                    //       handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS); // Перезапустить Таймер простоя смартфона (2мин)
                     restartDisconnectionTimer(volumeWatchdogTimerRunnable); // Перезапустить Таймер disconnect (15сек)
 
                     v.setPressed(true);
@@ -735,16 +767,16 @@ public class MainActivity extends AppCompatActivity {
                     isVolumeButtonPressed = true;
 
                     if(manager.isBoardSleeping) {
-                         // Синхронизируем флаг сценария сна с подтверждённым состоянием менеджера.
-                         BoardSleepMode = true;
-                         manager.setcurrentTransactionType(2);
-                         manager.pendingMutePayload = null;
-                         volumeWorker.setColdStartFlag(false);
-                         handler.removeCallbacks(volumeWatchdogTimerRunnable);
-                         Log.d("ACTION_DOWN", "isBoardSleeping = " + manager.isBoardSleeping);
-                     }
+                        // Синхронизируем флаг сценария сна с подтверждённым состоянием менеджера.
+                        BoardSleepMode = true;
+                        manager.setcurrentTransactionType(2);
+                        manager.pendingMutePayload = null;
+                        volumeWorker.setColdStartFlag(false);
+                        handler.removeCallbacks(volumeWatchdogTimerRunnable);
+                        Log.d("ACTION_DOWN", "isBoardSleeping = " + manager.isBoardSleeping);
+                    }
 
-                         // ШАГ 3: ОРИГИНАЛЬНАЯ ЗАПИСЬ ФФ — Патрон 0x01 легально падает в коробку!
+                    // ШАГ 3: ОРИГИНАЛЬНАЯ ЗАПИСЬ ФФ — Патрон 0x01 легально падает в коробку!
                     boolean pressAccepted = volumeQueue.putEvent(
                             ButtonEventQueue.TYPE_PRESS,
                             cmdCode,
@@ -801,21 +833,21 @@ public class MainActivity extends AppCompatActivity {
                     Log.w(TAG, "[ТАЧ] ВНИМАНИЕ! Android попытался принудительно прервать удержание через ACTION_CANCEL!");
                     //    return true;
 */
-                 case MotionEvent.ACTION_CANCEL:
-                     Log.w(TAG, "[ТАЧ] ACTION_CANCEL: обработка как освобождение кнопки громкости.");
-                     RestartIdleTimer();
-                     restartDisconnectionTimer(volumeWatchdogTimerRunnable);
-                     if (VolumeLock == 1) {
+                case MotionEvent.ACTION_CANCEL:
+                    Log.w(TAG, "[ТАЧ] ACTION_CANCEL: обработка как освобождение кнопки громкости.");
+                    RestartIdleTimer();
+                    restartDisconnectionTimer(volumeWatchdogTimerRunnable);
+                    if (VolumeLock == 1) {
                         isVolumeButtonPressed = false;
                         v.setPressed(false);
                         VolumeLock = 3;
-                     } else if (VolumeLock == 2) {
-                       writeButtonUp(v, cmdCode);
-                       VolumeLock = 0;
-                     } else if (VolumeLock == 3) {
-                       Log.d(TAG, "[ACTION_CANCEL] Освобождение уже ожидается от отложенного обработчика.");
-                     }
-                     break;
+                    } else if (VolumeLock == 2) {
+                        writeButtonUp(v, cmdCode);
+                        VolumeLock = 0;
+                    } else if (VolumeLock == 3) {
+                        Log.d(TAG, "[ACTION_CANCEL] Освобождение уже ожидается от отложенного обработчика.");
+                    }
+                    break;
             }
             return true;
         }
@@ -828,7 +860,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < rootView.getChildCount(); i++) {
             View child = rootView.getChildAt(i);
             if (child.getId() == R.id.appbar_layout || child.getId() == R.id.textClock
-                                          || child.getId() == R.id.bond_status) {
+                    || child.getId() == R.id.bond_status) {
                 continue;
             }
             child.setClickable(enabled);
@@ -856,12 +888,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
     }
-
-    @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        getMenuInflater().inflate(R.menu.menu_main, menu);
-        return true;
-    }
+// --- КОНЕЦ ЧАСТИ 3Б ---
+@Override
+public boolean onCreateOptionsMenu(Menu menu) {
+    getMenuInflater().inflate(R.menu.menu_main, menu);
+    return true;
+}
 
     @Override
     public boolean onOptionsItemSelected(android.view.MenuItem item) {
@@ -946,27 +978,23 @@ public class MainActivity extends AppCompatActivity {
         }
         byte[] servicePayload = new byte[]{SERV_ADDRESS, serviceCommandHex};
         Log.d(TAG, String.format("Отправка сервисного пакета -> Address: 0x%02X, Command: 0x%02X",
-                                                             servicePayload[0], servicePayload[1]));
+                servicePayload[0], servicePayload[1]));
         manager.set_DisconnectEnable(true);
         if (serviceCommandHex == SERV_CMD_WAKE) {
             manager.set_Connected(false);
-      //      manager.FastAdvMode = (true);   // Natan 26-11-2026
+            //      manager.FastAdvMode = (true);   // Natan 26-11-2026
         } else { // serviceCommandHex = SERV_CMD_SLEEP
-    //        manager.FastAdvMode = (false);   // Natan 26-11-2026
+            //        manager.FastAdvMode = (false);   // Natan 26-11-2026
         }
 
+        Group_Type = MUTE_Type; // [ЭТАП 1] Фиксируем тип транзакции для корректной работы Watchdog
         isBleBusy = true;
         setAllButtonsEnabled(false);
         BleRemoteControlManager.getInstance().sendSingleShotCommand(servicePayload); //
 
-        // Разблокируем интерфейс смартфона через стандартную (400 мс)
-        handler.postDelayed(new Runnable() { //
-            @Override
-            public void run() {
-                setAllButtonsEnabled(true); //
-                isBleBusy = false; //
-            }
-        }, 400); //
+        // [ЭТАП 1] Удалён преждевременный 400-мс таймер разблокировки UI.
+        // Кнопки включатся строго после завершения окна 550 мс в Disconnect() / STATE_DISCONNECTED.
+        armSingleShotWatchdog();
     } // <-- ЗАКРЫВАЕТСЯ МЕТОД sendServiceCommand
 
     /**
@@ -1058,7 +1086,7 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.show(); //
     } // <-- ЗАКРЫВАЕТСЯ МЕТОД openChannelInputDialog
-
+// --- КОНЕЦ ЧАСТИ 4А ---
     /**
      * Очищает строку номера канала от ведущих нулей (Edge Case).
      */
@@ -1094,7 +1122,7 @@ public class MainActivity extends AppCompatActivity {
             }
             // Сбрасываем тип группы
             Group_Type = 0;
-
+    //        isM100_Flag = false;
             // 1. Сбрасываем память планировщика воркера, чтобы он не стрелял в null GATT
             if (volumeWorker != null) {
                 volumeWorker.forceColdStart();
@@ -1111,7 +1139,7 @@ public class MainActivity extends AppCompatActivity {
             if (manager != null) {
                 manager.DisconnectAndClose();
                 if (bond_status != null) {
-                //    bond_status.setText("Статус: Отключение; реклама не проверена");
+                    //    bond_status.setText("Статус: Отключение; реклама не проверена");
                     bond_status.setText("Таймер отключил связь");
                     bond_status.setBackgroundColor(ContextCompat.
                             getColor(MainActivity.this, R.color.holo_orange_light));
@@ -1214,6 +1242,7 @@ public class MainActivity extends AppCompatActivity {
                     "Таймер простоя смартфона перезапущен на " + APP_IDLE_TIMEOUT_MS / 1000 + "сек");
         }
     }
+// --- КОНЕЦ ЧАСТИ 4Б-1 ---
 public void runManualAdvertisingDiagnostic(String macAddress) {
     BleRemoteControlManager currentManager = BleRemoteControlManager.getInstance();
     if (currentManager.isGattConnected()) {
@@ -1256,7 +1285,7 @@ public void runManualAdvertisingDiagnostic(String macAddress) {
                     bond_status.setText("Статус: Реклама ~100мс");
                     bond_status.setBackgroundColor(ContextCompat.getColor(MainActivity.this, R.color.blue_light_color));
                 }
-     //           currentManager.FastAdvMode = true;        // Natan 26-11-2026
+                //           currentManager.FastAdvMode = true;        // Natan 26-11-2026
                 currentManager.isBoardSleeping = false;
                 BoardSleepMode = false;
                 finishUi();
@@ -1267,12 +1296,12 @@ public void runManualAdvertisingDiagnostic(String macAddress) {
         public void onSlowAdvertisingDetected() {
             runOnUiThread(() -> {
                 if (bond_status != null) {
-                //    bond_status.setText("Статус: Реклама обнаружена (медленный режим)");
+                    //    bond_status.setText("Статус: Реклама обнаружена (медленный режим)");
                     bond_status.setText("Статус: Реклама ~2сек");
 
                     bond_status.setBackgroundColor(ContextCompat.getColor(MainActivity.this, R.color.colorDeepPurple));
                 }
-    //            currentManager.FastAdvMode = false;    // Natan 26-11-2026
+                //            currentManager.FastAdvMode = false;    // Natan 26-11-2026
                 currentManager.isBoardSleeping = true;
                 BoardSleepMode = true;
                 finishUi();
@@ -1320,3 +1349,5 @@ public void runManualAdvertisingDiagnostic(String macAddress) {
 }
 
 } // <-- САМАЯ ПОСЛЕДНЯЯ ФИГУРНАЯ СКОБКА, КОТОРАЯ ЗАКРЫВАЕТ КЛАСС MainActivity!
+// --- КОНЕЦ ЧАСТИ 4Б-2 (ФАЙЛ MainActivity.java ЗАВЕРШЁН) ---
+
