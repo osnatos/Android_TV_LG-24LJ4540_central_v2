@@ -284,6 +284,7 @@ private void armSingleShotWatchdog() {
                         } else {
                             Log.d(TAG, "Volume_Type");
                             isBleBusy = false;
+                            VolumeLock = 0; // [ЭТАП 3] M0 отправлен, цикл пары M100->M0 полностью закрыт
                             setAllButtonsEnabled(true); //
                             Group_Type = 0; //
                             Log.d(TAG, "Транзакция громкости успешно закрыта. Выход из коллбека.");
@@ -291,6 +292,7 @@ private void armSingleShotWatchdog() {
                             handler.removeCallbacks(idleRunnable);
                             handler.postDelayed(idleRunnable, APP_IDLE_TIMEOUT_MS);
                         }
+
                         break;
 
                     case ChannelDialog_Type:
@@ -340,7 +342,7 @@ private void armSingleShotWatchdog() {
                     Log.w(TAG, "BLE ошибка при удержании громкости: ожидаем ACTION_UP/ACTION_CANCEL или watchdog.");
                 } else {
                     handler.removeCallbacks(volumeWatchdogTimerRunnable);
-        //            isM100_Flag = false;
+                    VolumeLock = 0; // [ЭТАП 3] Аварийный сброс замка при ошибке записи M0
                     setAllButtonsEnabled(true);
                 }
 
@@ -804,7 +806,7 @@ private long lastClickTime = 0;
                         public void run() {
                             if (!isVolumeButtonPressed) { // Если кнопка не нажата
                                 writeButtonUp(v, cmdCode);
-                                VolumeLock = 0; // освободить оба DOUN и UP
+                                VolumeLock = 4; // [ЭТАП 3] TYPE_RELEASE в FIFO; ждём реальной отправки M0
                             } else { // Если кнопка нажата
                                 VolumeLock = 2; // ждать чтобы кнопку отпустили
                             }
@@ -822,11 +824,11 @@ private long lastClickTime = 0;
                     } else if (VolumeLock == 2) {
                         Log.d("ACTION_UP", "VolumeLock = " + VolumeLock);
                         writeButtonUp(v, cmdCode);
-                        VolumeLock = 0;
-                    } else if (VolumeLock == 3) {
+                        VolumeLock = 4; // [ЭТАП 3] TYPE_RELEASE в FIFO; ждём реальной отправки M0
+                    } else if (VolumeLock == 3 || VolumeLock == 4) {
                         Log.d("ACTION_UP", "Блокирован. VolumeLock = " + VolumeLock);
-
                     }
+
                     break;
 
 /*                case MotionEvent.ACTION_CANCEL: // <<< СИСТЕМНЫЙ СБРОС (Капкан Android)
@@ -843,9 +845,9 @@ private long lastClickTime = 0;
                         VolumeLock = 3;
                     } else if (VolumeLock == 2) {
                         writeButtonUp(v, cmdCode);
-                        VolumeLock = 0;
-                    } else if (VolumeLock == 3) {
-                        Log.d(TAG, "[ACTION_CANCEL] Освобождение уже ожидается от отложенного обработчика.");
+                        VolumeLock = 4; // [ЭТАП 3] TYPE_RELEASE в FIFO; ждём реальной отправки M0
+                    } else if (VolumeLock == 3 || VolumeLock == 4) {
+                        Log.d(TAG, "[ACTION_CANCEL] Освобождение уже ожидается. VolumeLock=" + VolumeLock);
                     }
                     break;
             }
