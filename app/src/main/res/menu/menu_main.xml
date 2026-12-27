@@ -13,6 +13,12 @@
         android:id="@+id/action_add_device"
         android:title="Add Device"
         app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_select_tv_model"
+        android:title="Select TV Model (LG / Samsung)"
+        app:showAsAction="never" />
+
     <item
         android:id="@+id/action_ble_diagnostic"
         android:title="Диагностика рекламы BLE"

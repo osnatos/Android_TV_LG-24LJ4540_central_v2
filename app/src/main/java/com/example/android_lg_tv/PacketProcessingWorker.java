@@ -94,13 +94,9 @@ public void run() {
 
                  Log.d(TAG, " [ВОРКЕР ЯДРО] Прогрев выхода из BoardSleepMode завершен! " +
                                                   "Канал полностью зафиксирован и стабилизирован.");
-           //         BoardSleepMode = false;
 
             } else {
-              // Защита от мусора: пакет отпускания пришел на закрытый канал - игнорируем
-            //    if (!isStartPacket && isFirstPair) {
-            //        continue;
-            //    }
+              // Горячий канал
             }
             long nowBeforeStabilization = android.os.SystemClock.elapsedRealtime();
             long connectionSequenceAfter = manager.getConnectionSequence();
@@ -195,9 +191,9 @@ public void run() {
         int marker;
 
         if (event.type == ButtonEventQueue.TYPE_PRESS) { // ACTION_DOWN
-            if(BoardSleepMode) { // Natan
+            if(BoardSleepMode) {
                 dynamicShift = realConnectTime - event.timeMs;
-                targetTimeMs = realConnectTime + 1;  // Natan
+                targetTimeMs = realConnectTime + 1;
             }
             else if (realConnectTime != -1 && isFirstPair) {
                 // Сценарий А: Холодный старт – вычисляем стартовое смещение
@@ -206,7 +202,6 @@ public void run() {
                 isFirstPair = false;
             } else {
                 // +++ Сценарий Б: Новое нажатие на уже Горячем канале! +++
-                // Берем реальное текущее время тача процессора и полностью обнуляем сдвиг прошлого!
                 targetTimeMs = event.timeMs;
                 dynamicShift = 0;
             }
@@ -214,11 +209,10 @@ public void run() {
             marker = 100;
             lastCmdCode = event.cmdCode;
 
-            Log.d(TAG, String.format(" [ПЛАНИРОВЩИК] Старт M=100. Целевое время: %d. Динамический сдвиг: %d мс", targetTimeMs, dynamicShift));
+            Log.d(TAG, String.format(" [ПЛАНИРОВЩИК] Старт M=100 (Addr=0x%02X, Cmd=0x%02X). Целевое время: %d. Динамический сдвиг: %d мс",
+                    MainActivity.currentTvAddress, lastCmdCode, targetTimeMs, dynamicShift));
 
         } else if (event.type == ButtonEventQueue.TYPE_RELEASE) { // ACTION_UP
-            // ACTION_UP сохраняет собственное время события. Не прибавляем к нему
-            // dynamicShift: это смещение подключения, а не задержка отпускания пальца.
             // STOP планируется не раньше чем через 400 мс после фактического M100.
             long earliestStopTimeMs = lastGattExecuteTime + HoldingWindowTime;
             targetTimeMs = Math.max(event.timeMs, earliestStopTimeMs);
@@ -234,17 +228,19 @@ public void run() {
                 isFirstPair = false; // Первая пара успешно улетела, канал переходит в горячий режим
             }
 
-            Log.d(TAG, String.format(" [ПЛАНИРОВЩИК] Стоп M=0. Целевое время: %d. Защита окна удержания выполнена.", targetTimeMs));
+            Log.d(TAG, String.format(" [ПЛАНИРОВЩИК] Стоп M=0 (Addr=0x%02X, Cmd=0x%02X). Целевое время: %d. Защита окна удержания выполнена.",
+                    MainActivity.currentTvAddress, lastCmdCode, targetTimeMs));
         } else {
             Log.e(TAG,"Неизвестный TYPE of event");
             return null; // Неизвестный патрон
         }
 
-        // Собираем чистый 3-байтовый аппаратный пакет пульта строго по ТЗ
+        // Собираем чистый 3-байтовый аппаратный пакет пульта:
+        // Адрес ТВ (0x04 для LG или 0x07 для Samsung), код активной команды, маркер (100 или 0)
         byte[] transmitPacket = new byte[] {
-                0x04,          // NEC code пульта
-                lastCmdCode,   // Код активной команды (0x02 или 0x03)
-                (byte) marker  // Маркер (100 или 0)
+                MainActivity.currentTvAddress,
+                lastCmdCode,
+                (byte) marker
         };
 
         return new TransmissionTask(transmitPacket, targetTimeMs);
@@ -254,7 +250,7 @@ public void run() {
      * Контейнер задачи передачи данных на выходе из планировщика
      */
     private static class TransmissionTask {
-        public final byte[] packet;     // Чистые 3 байта пульта {0x04, cmdCode, marker}
+        public final byte[] packet;     // Чистые 3 байта пульта {tvAddr, cmdCode, marker}
         public final long targetTimeMs; // Абсолютная миллисекунда системного времени для выстрела
 
         public TransmissionTask(byte[] packet, long targetTimeMs) {
@@ -263,10 +259,6 @@ public void run() {
         }
     }
 
-    /**
-     * Метод легального пробуждения воркера из wait() по сигналу от менеджера BLE.
-     * Замкнут строго на transportLock, что полностью ликвидирует Deadlock потоков.
-     */
     private void beginTransportWait() {
         synchronized (transportLock) {
             transportState = TRANSPORT_PENDING;
@@ -320,18 +312,18 @@ public void run() {
         }
         this.interrupt();
     }
-    // Добавить внутрь класса PacketProcessingWorker
+
     public void forceColdStart() {
         this.isFirstPair = true;
         Log.d("VolumeWorker", "[ВОРКЕР ЯДРО] Получен UI-сигнал сброса. Конвейер переведен в режим ХОЛОДНОГО СТАРТА.");
     }
+
     public void setColdStartFlag(boolean flag) {
         this.isFirstPair = flag;
         if (flag) {
             Log.d("VolumeWorker", "[ВОРКЕР ЯДРО] VolumeWorker переведен в режим ХОЛОДНОГО СТАРТА.");
         } else {
             Log.d("VolumeWorker", "[ВОРКЕР ЯДРО] VolumeWorker переведен в режим ГОРЯЧЕГО СТАРТА.");
-
         }
     }
- }
+}
